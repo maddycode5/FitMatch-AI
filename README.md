@@ -286,7 +286,7 @@ The production bundle generates in `dist/`. Client scripts are completely free o
 ### 4. Live Public Deployment (Netlify)
 The frontend web application is hosted and publicly accessible at:
 * **Production URL:** [https://relaxed-concha-1a5f78.netlify.app/](https://relaxed-concha-1a5f78.netlify.app/)
-* **Zero Client Secrets:** Production builds bundle exclusively client WebGL & Web Audio assets; voice and measurement proxies connect cleanly to the backend API without baking credentials into client bundles.
+* **Zero Client Secrets & Serverless Voice Gateway:** Netlify Functions (`netlify/functions/voice.js`) proxy Gnani Prisma STT and Timbre TTS directly over same-origin HTTPS (`/api/voice/*`). Visitors from any device experience live cloud voice calibration and 3D try-on without Mixed Content blocking or localhost dependencies.
 
 ---
 

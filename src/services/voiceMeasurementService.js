@@ -14,7 +14,22 @@
 
 import { MEASUREMENT_BOUNDS } from '../engine/types';
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+// Determine API Base URL:
+// 1. If VITE_API_BASE_URL is explicitly set, use it.
+// 2. If running in browser on localhost or 127.0.0.1, default to 'http://localhost:8000'.
+// 3. Otherwise (deployed production on Netlify or custom domain), use '' (same-origin /api/voice/...).
+const getEffectiveApiBase = () => {
+  if (import.meta.env.VITE_API_BASE_URL !== undefined && import.meta.env.VITE_API_BASE_URL !== '') {
+    return import.meta.env.VITE_API_BASE_URL;
+  }
+  if (typeof window !== 'undefined') {
+    const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    return isLocalhost ? 'http://localhost:8000' : '';
+  }
+  return 'http://localhost:8000';
+};
+
+export const API_BASE_URL = getEffectiveApiBase();
 
 /**
  * Backend Voice Proxy Status & Key Pool Listener

@@ -36,7 +36,11 @@ class Settings(BaseSettings):
     # Server Configuration
     HOST: str = "0.0.0.0"
     PORT: int = 8000
-    CORS_ORIGINS: Union[str, List[str]] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    CORS_ORIGINS: Union[str, List[str]] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "https://relaxed-concha-1a5f78.netlify.app"
+    ]
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
