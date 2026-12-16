@@ -114,33 +114,105 @@ const NUMBER_WORDS = {
   zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
   ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
   seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50,
-  sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, point: '.', half: 0.5,
+  sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, half: 0.5,
   ek: 1, do: 2, teen: 3, chaar: 4, paanch: 5, chhe: 6, saat: 7, aath: 8, nau: 9, das: 10,
   bees: 20, tees: 30, chaalis: 40, pachaas: 50, saath: 60, sattar: 70, assi: 80, nabbe: 90,
   sau: 100, athaanve: 98, athaanvey: 98, bayaanve: 92, bayaanvey: 92, chhiyaanve: 96
 };
 
+const CLAUSE_SPLIT_RE = /\s*(?:,|\.(?!\d))\s*|\b(?:and|aur|also|then)\b/i;
+
 function parseSpokenNumber(textSegment) {
   if (!textSegment) return null;
-  const digitMatch = textSegment.match(/(\d+(\.\d+)?)/);
+  const digitMatch = textSegment.match(/(\d+(?:\.\d+)?)/);
   if (digitMatch) {
     return parseFloat(digitMatch[1]);
   }
-  const words = textSegment.toLowerCase().split(/[\s-]+/);
-  let accumulated = 0;
+  const words = textSegment.toLowerCase().split(/[\s-]+/).filter(Boolean);
+  let integerPart = 0;
+  const decimalDigits = [];
+  let inDecimal = false;
   let found = false;
+
   for (const w of words) {
-    if (NUMBER_WORDS[w] !== undefined) {
-      found = true;
-      const val = NUMBER_WORDS[w];
-      if (val === 100) {
-        accumulated = (accumulated || 1) * 100;
-      } else {
-        accumulated += val;
+    if (w === 'point') {
+      if (found || words.some(token => NUMBER_WORDS[token] !== undefined)) {
+        inDecimal = true;
+      }
+      continue;
+    }
+    if (NUMBER_WORDS[w] === undefined) continue;
+
+    const val = NUMBER_WORDS[w];
+    found = true;
+    if (inDecimal) {
+      if (Number.isInteger(val)) {
+        decimalDigits.push(String(val));
+      }
+    } else if (val === 100) {
+      integerPart = (integerPart || 1) * 100;
+    } else {
+      integerPart += val;
+    }
+  }
+
+  if (!found) return null;
+  const result = decimalDigits.length > 0
+    ? parseFloat(`${Math.trunc(integerPart)}.${decimalDigits.join('')}`)
+    : integerPart;
+
+  return Number.isFinite(result) && result > 0 ? result : null;
+}
+
+function matchDimension(text, defaultDimension) {
+  let matchedDimension = null;
+  let longestAlias = 0;
+
+  for (const [dimKey, aliases] of Object.entries(DIMENSION_ALIASES)) {
+    for (const alias of aliases) {
+      const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const reg = new RegExp(`(^|\\s|[^a-zA-Z0-9])${escaped}($|\\s|[^a-zA-Z0-9])`, 'i');
+      if (reg.test(text) && alias.length > longestAlias) {
+        matchedDimension = dimKey;
+        longestAlias = alias.length;
       }
     }
   }
-  return found && accumulated > 0 ? accumulated : null;
+
+  return matchedDimension || defaultDimension;
+}
+
+function buildMeasurement(clause, dimKey, value) {
+  let unit = 'cm';
+  let valueCm;
+  const bounds = MEASUREMENT_BOUNDS[dimKey] || { min: 40, max: 200, label: 'Measurement' };
+
+  if (/\b(inch|inches|inche)\b/i.test(clause)) {
+    unit = 'inches';
+    valueCm = Math.round(value * 2.54 * 10) / 10;
+  } else if (value < bounds.min && (value * 2.54) >= bounds.min && (value * 2.54) <= bounds.max) {
+    unit = 'inches';
+    valueCm = Math.round(value * 2.54 * 10) / 10;
+  } else {
+    valueCm = Math.round(value * 10) / 10;
+  }
+
+  const isValid = valueCm >= bounds.min && valueCm <= bounds.max;
+  const warning = isValid
+    ? null
+    : `${bounds.label} of ${valueCm} cm is outside typical physiological range (${bounds.min} - ${bounds.max} cm).`;
+
+  return {
+    dimensionKey: dimKey,
+    dimensionLabel: bounds.label,
+    value_cm: valueCm,
+    originalValue: value,
+    unitSpoken: unit,
+    isValid,
+    warning,
+    bounds,
+    clauseText: clause
+  };
 }
 
 function extractMeasurements(transcript, defaultDimension = 'chest_cm') {
@@ -149,105 +221,37 @@ function extractMeasurements(transcript, defaultDimension = 'chest_cm') {
   }
 
   const clean = transcript.toLowerCase().trim();
+  const hasNumericValue = parseSpokenNumber(clean) !== null;
 
   // 1. Detect Confirmation Intent
-  if (/\b(confirm|yes|correct|save|lock it|good|that is right|approve|done|proceed|sahi hai|haan|theek hai|bilkul)\b/i.test(clean) && !/\d+/.test(clean)) {
+  if (!hasNumericValue && /\b(confirm|yes|correct|save|lock it|good|that is right|approve|done|proceed|sahi hai|haan|theek hai|bilkul)\b/i.test(clean)) {
     return { success: true, intent: 'confirm', transcript, measurements: [] };
   }
 
   // 2. Detect Rejection Intent
-  if (/\b(cancel|no|wrong|redo|clear|stop|reject|repeat|nahi|galat|dobara|badlo)\b/i.test(clean) && !/\d+/.test(clean)) {
+  if (!hasNumericValue && /\b(cancel|no|wrong|redo|clear|stop|reject|repeat|nahi|galat|dobara|badlo)\b/i.test(clean)) {
     return { success: true, intent: 'reject', transcript, measurements: [] };
   }
 
-  // 3. Multi-Clause Splitting
-  const rawClauses = clean.split(/\b(and|aur|also|then|,|\.)\b/i);
-  let clauses = rawClauses.map(c => c.trim()).filter(c => c && !['and', 'aur', 'also', 'then', ',', '.'].includes(c));
+  // 3. Multi-Clause Splitting (preserves decimals like 98.5 while splitting commas, periods, and conjunctions)
+  let clauses = clean.split(CLAUSE_SPLIT_RE).map(c => c.trim()).filter(Boolean);
   if (clauses.length === 0) clauses = [clean];
 
   const detectedMeasurements = [];
 
   for (const clause of clauses) {
-    let matchedDimension = null;
-    let longestAlias = 0;
-
-    for (const [dimKey, aliases] of Object.entries(DIMENSION_ALIASES)) {
-      for (const alias of aliases) {
-        const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const reg = new RegExp(`(^|\\s|[^a-zA-Z0-9])${escaped}($|\\s|[^a-zA-Z0-9])`, 'i');
-        if (reg.test(clause)) {
-          if (alias.length > longestAlias) {
-            matchedDimension = dimKey;
-            longestAlias = alias.length;
-          }
-        }
-      }
-    }
-
-    const dimKey = matchedDimension || defaultDimension;
     const value = parseSpokenNumber(clause);
     if (value === null || isNaN(value)) continue;
-
-    let unit = 'cm';
-    let valueCm = value;
-    const bounds = MEASUREMENT_BOUNDS[dimKey] || { min: 40, max: 200, label: 'Measurement' };
-
-    if (/\b(inch|inches|inche)\b/i.test(clause)) {
-      unit = 'inches';
-      valueCm = Math.round(value * 2.54 * 10) / 10;
-    } else if (value < bounds.min && (value * 2.54) >= bounds.min && (value * 2.54) <= bounds.max) {
-      unit = 'inches';
-      valueCm = Math.round(value * 2.54 * 10) / 10;
-    } else {
-      valueCm = Math.round(value * 10) / 10;
-    }
-
-    const isValid = valueCm >= bounds.min && valueCm <= bounds.max;
-    const warning = isValid ? null : `${bounds.label} of ${valueCm} cm is outside typical physiological range (${bounds.min} - ${bounds.max} cm).`;
-
-    detectedMeasurements.push({
-      dimensionKey: dimKey,
-      dimensionLabel: bounds.label,
-      value_cm: valueCm,
-      originalValue: value,
-      unitSpoken: unit,
-      isValid,
-      warning,
-      bounds,
-      clauseText: clause
-    });
+    const dimKey = matchDimension(clause, defaultDimension);
+    detectedMeasurements.push(buildMeasurement(clause, dimKey, value));
   }
 
   // Fallback to full string if clauses missed
-  if (detectedMeasurements.length === 0) {
+  if (detectedMeasurements.length === 0 && hasNumericValue) {
     const fullValue = parseSpokenNumber(clean);
     if (fullValue !== null && !isNaN(fullValue)) {
-      let dimKey = defaultDimension;
-      for (const [dKey, aliases] of Object.entries(DIMENSION_ALIASES)) {
-        for (const alias of aliases) {
-          const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          if (new RegExp(`(^|\\s|[^a-zA-Z0-9])${escaped}($|\\s|[^a-zA-Z0-9])`, 'i').test(clean)) {
-            dimKey = dKey;
-            break;
-          }
-        }
-      }
-      const unit = /\b(inch|inches)\b/i.test(clean) ? 'inches' : 'cm';
-      const bounds = MEASUREMENT_BOUNDS[dimKey] || { min: 40, max: 200, label: 'Measurement' };
-      const valCm = unit === 'inches' ? Math.round(fullValue * 2.54 * 10) / 10 : Math.round(fullValue * 10) / 10;
-      const isValid = valCm >= bounds.min && valCm <= bounds.max;
-
-      detectedMeasurements.push({
-        dimensionKey: dimKey,
-        dimensionLabel: bounds.label,
-        value_cm: valCm,
-        originalValue: fullValue,
-        unitSpoken: unit,
-        isValid,
-        warning: isValid ? null : `${bounds.label} of ${valCm} cm is outside bounds.`,
-        bounds,
-        clauseText: clean
-      });
+      const dimKey = matchDimension(clean, defaultDimension);
+      detectedMeasurements.push(buildMeasurement(clean, dimKey, fullValue));
     }
   }
 
@@ -257,9 +261,8 @@ function extractMeasurements(transcript, defaultDimension = 'chest_cm') {
     for (const m of detectedMeasurements) {
       if (m.isValid) {
         const spokenDim = m.dimensionLabel.replace(' / ', ' and ').split(' (')[0];
-        const val = m.value_cm;
-        const spokenVal = Number.isInteger(val) ? String(val) : String(val);
-        phrases.append ? phrases.push(`${spokenDim} is ${spokenVal} centimetres`) : phrases.push(`${spokenDim} is ${spokenVal} centimetres`);
+        const spokenVal = String(m.value_cm);
+        phrases.push(`${spokenDim} is ${spokenVal} centimetres`);
       }
     }
     if (phrases.length > 0) {

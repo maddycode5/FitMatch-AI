@@ -12,15 +12,16 @@
  * ZERO secrets are stored in or exposed by the frontend bundle.
  */
 
-import { MEASUREMENT_BOUNDS } from '../engine/types';
+import { MEASUREMENT_BOUNDS } from '../engine/types.js';
 
 // Determine API Base URL:
 // 1. If VITE_API_BASE_URL is explicitly set, use it.
 // 2. If running in browser on localhost or 127.0.0.1, default to 'http://localhost:8000'.
 // 3. Otherwise (deployed production on Netlify or custom domain), use '' (same-origin /api/voice/...).
 const getEffectiveApiBase = () => {
-  if (import.meta.env.VITE_API_BASE_URL !== undefined && import.meta.env.VITE_API_BASE_URL !== '') {
-    return import.meta.env.VITE_API_BASE_URL;
+  const envApiBase = import.meta.env?.VITE_API_BASE_URL;
+  if (envApiBase !== undefined && envApiBase !== '') {
+    return envApiBase;
   }
   if (typeof window !== 'undefined') {
     const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
@@ -48,7 +49,9 @@ class BackendVoiceManager {
       lang: 'en-IN'
     };
     this.listeners = new Set();
-    this.checkHealth();
+    if (typeof window !== 'undefined') {
+      this.checkHealth();
+    }
   }
 
   addStatusListener(fn) {
@@ -285,8 +288,50 @@ const NUMBER_WORDS = {
   zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
   ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
   seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50,
-  sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, point: '.', half: 0.5
+  sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, half: 0.5
 };
+
+function parseSpokenNumericValue(cleanText) {
+  const digitMatch = cleanText.match(/(\d+(?:\.\d+)?)/);
+  if (digitMatch) {
+    return parseFloat(digitMatch[1]);
+  }
+
+  const words = cleanText.split(/[\s-]+/).filter(Boolean);
+  let integerPart = 0;
+  const decimalDigits = [];
+  let inDecimal = false;
+  let foundNumber = false;
+
+  for (const w of words) {
+    if (w === 'point') {
+      if (foundNumber || words.some(token => NUMBER_WORDS[token] !== undefined)) {
+        inDecimal = true;
+      }
+      continue;
+    }
+
+    if (NUMBER_WORDS[w] === undefined) continue;
+
+    const val = NUMBER_WORDS[w];
+    foundNumber = true;
+    if (inDecimal) {
+      if (Number.isInteger(val)) {
+        decimalDigits.push(String(val));
+      }
+    } else if (val === 100) {
+      integerPart = (integerPart || 1) * 100;
+    } else {
+      integerPart += val;
+    }
+  }
+
+  if (!foundNumber) return null;
+  const result = decimalDigits.length > 0
+    ? parseFloat(`${Math.trunc(integerPart)}.${decimalDigits.join('')}`)
+    : integerPart;
+  return Number.isFinite(result) && result > 0 ? result : null;
+}
 
 /**
  * Local fallback natural language measurement parser
@@ -298,9 +343,10 @@ export function parseSpokenMeasurement(transcript, activeDimensionKey = 'chest_c
   }
 
   const clean = transcript.toLowerCase().trim();
+  const numericalValue = parseSpokenNumericValue(clean);
 
   // 1. Check for confirmation / rejection intents
-  if (/\b(confirm|yes|correct|save|lock it|good|that is right|approve|done|proceed|sahi hai|haan|theek hai)\b/i.test(clean) && !/\d+/.test(clean)) {
+  if (numericalValue === null && /\b(confirm|yes|correct|save|lock it|good|that is right|approve|done|proceed|sahi hai|haan|theek hai)\b/i.test(clean)) {
     return {
       success: true,
       intent: 'confirm',
@@ -308,7 +354,7 @@ export function parseSpokenMeasurement(transcript, activeDimensionKey = 'chest_c
     };
   }
 
-  if (/\b(cancel|no|wrong|redo|clear|stop|reject|repeat|nahi|galat|dobara|badlo)\b/i.test(clean) && !/\d+/.test(clean)) {
+  if (numericalValue === null && /\b(cancel|no|wrong|redo|clear|stop|reject|repeat|nahi|galat|dobara|badlo)\b/i.test(clean)) {
     return {
       success: true,
       intent: 'reject',
@@ -333,32 +379,6 @@ export function parseSpokenMeasurement(transcript, activeDimensionKey = 'chest_c
     }
   }
 
-  // 3. Extract numerical value
-  let numericalValue = null;
-  const digitMatch = clean.match(/(\d+(\.\d+)?)/);
-  if (digitMatch) {
-    numericalValue = parseFloat(digitMatch[1]);
-  } else {
-    const words = clean.split(/[\s-]+/);
-    let accumulated = 0;
-    let foundNumber = false;
-
-    for (const w of words) {
-      if (NUMBER_WORDS[w] !== undefined) {
-        foundNumber = true;
-        const val = NUMBER_WORDS[w];
-        if (val === 100) {
-          accumulated = (accumulated || 1) * 100;
-        } else {
-          accumulated += val;
-        }
-      }
-    }
-    if (foundNumber && accumulated > 0) {
-      numericalValue = accumulated;
-    }
-  }
-
   if (numericalValue === null || isNaN(numericalValue)) {
     return {
       success: false,
@@ -370,10 +390,14 @@ export function parseSpokenMeasurement(transcript, activeDimensionKey = 'chest_c
   }
 
   // 4. Identify Unit (Inches vs Centimeters)
+  const bounds = MEASUREMENT_BOUNDS[detectedDimensionKey] || { min: 40, max: 200, label: 'Dimension' };
   let unitSpoken = 'cm';
   let valueInCm = numericalValue;
 
-  if (clean.includes('inch') || clean.includes('inches') || clean.includes('inche')) {
+  if (/\b(inch|inches|inche)\b/i.test(clean)) {
+    unitSpoken = 'inches';
+    valueInCm = Math.round(numericalValue * 2.54 * 10) / 10;
+  } else if (numericalValue < bounds.min && (numericalValue * 2.54) >= bounds.min && (numericalValue * 2.54) <= bounds.max) {
     unitSpoken = 'inches';
     valueInCm = Math.round(numericalValue * 2.54 * 10) / 10;
   } else {
@@ -382,7 +406,6 @@ export function parseSpokenMeasurement(transcript, activeDimensionKey = 'chest_c
   }
 
   // 5. Physiological Bounds Validation
-  const bounds = MEASUREMENT_BOUNDS[detectedDimensionKey] || { min: 40, max: 200, label: 'Dimension' };
   const isValid = valueInCm >= bounds.min && valueInCm <= bounds.max;
   const meta = DIMENSION_METADATA[detectedDimensionKey] || { label: 'Measurement' };
 
