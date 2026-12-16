@@ -110,12 +110,14 @@ async def text_to_speech(req: TTSRequest):
     )
 
     if not meta.get("success") or not audio_bytes:
+        raw_error = str(meta.get("detail", "TTS failed"))
+        safe_error = re.sub(r"[\r\n]+", " ", raw_error).strip()[:250]
         return Response(
             content=b"",
             status_code=502 if meta.get("use_local_fallback") else 400,
             headers={
                 "X-Voice-Fallback": "true",
-                "X-Voice-Error": meta.get("detail", "TTS failed")
+                "X-Voice-Error": safe_error
             }
         )
 

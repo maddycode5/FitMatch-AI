@@ -1,16 +1,26 @@
+from collections import OrderedDict
 import io
 import wave
 import asyncio
 import httpx
 import logging
-from typing import Dict, Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from app.config import settings
 from app.services.gnani_fallback import fallback_manager
 
 logger = logging.getLogger("gnani_tts")
 
-# In-memory TTS cache to deliver repeated or common speech instantly in < 2ms
-_TTS_CACHE: Dict[str, Tuple[bytes, str, Dict[str, Any]]] = {}
+# Bounded in-memory TTS cache to deliver repeated speech fast without unbounded growth
+_MAX_TTS_CACHE_SIZE = 100
+_TTS_CACHE: "OrderedDict[str, Tuple[bytes, str, Dict[str, Any]]]" = OrderedDict()
+
+
+def _cache_set(cache_key: str, value: Tuple[bytes, str, Dict[str, Any]]) -> None:
+    if cache_key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(cache_key)
+    _TTS_CACHE[cache_key] = value
+    while len(_TTS_CACHE) > _MAX_TTS_CACHE_SIZE:
+        _TTS_CACHE.popitem(last=False)
 
 def _ensure_playable_audio(raw_bytes: bytes, headers: httpx.Headers) -> Tuple[bytes, str]:
     """
@@ -126,7 +136,7 @@ async def synthesize_speech(
                             "voice_id": chosen_voice,
                             "lang": target_lang
                         }
-                        _TTS_CACHE[cache_key] = (playable_bytes, content_type, meta_dict)
+                        _cache_set(cache_key, (playable_bytes, content_type, meta_dict))
                         return playable_bytes, content_type, meta_dict
 
                     # Client validation errors: Do NOT rotate keys

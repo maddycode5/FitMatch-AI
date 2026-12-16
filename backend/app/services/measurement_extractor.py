@@ -18,26 +18,26 @@ MEASUREMENT_BOUNDS = {
 # English & Hindi/Hinglish aliases for dimensions
 DIMENSION_ALIASES = {
     "chest_cm": [
-        "chest", "bust", "pecs", "chess", "chast", "around chest", "chest size", 
+        "chest", "bust", "pecs", "chess", "chast", "around chest", "chest size",
         "chhati", "seena", "chaati", "chest measurement"
     ],
     "waist_cm": [
-        "waist", "waistline", "waste", "stomach", "belly", "around waist", 
+        "waist", "waistline", "waste", "stomach", "belly", "around waist",
         "kamar", "pet", "waist measurement"
     ],
     "shoulder_cm": [
-        "shoulder", "shoulders", "shoulder width", "across shoulders", "sholder", 
+        "shoulder", "shoulders", "shoulder width", "across shoulders", "sholder",
         "kandha", "kandhe", "kandho"
     ],
     "neck_cm": [
-        "neck", "collar", "around neck", "neck circumference", "neck size", 
+        "neck", "collar", "around neck", "neck circumference", "neck size",
         "gala", "gale", "kanth"
     ],
     "hip_cm": [
         "hip", "hips", "seat", "buttocks", "around hips", "kulhe", "hips size"
     ],
     "inseam_cm": [
-        "inseam", "in seam", "inner leg", "crotch to ankle", "pant length", 
+        "inseam", "in seam", "inner leg", "crotch to ankle", "pant length",
         "pair", "taang", "inside leg"
     ],
     "thigh_cm": [
@@ -45,7 +45,7 @@ DIMENSION_ALIASES = {
         "jaangh", "jangh", "raan"
     ],
     "arm_length_cm": [
-        "arm length", "arm", "arms", "sleeve", "sleeves", "sleeve length", 
+        "arm length", "arm", "arms", "sleeve", "sleeves", "sleeve length",
         "baanh", "bazu", "haath"
     ],
     "sleeve_length_cm": [
@@ -63,38 +63,118 @@ NUMBER_WORDS = {
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
     "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
     "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
-    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "point": ".", "half": 0.5,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100, "half": 0.5,
     # Hindi / Hinglish numerals
     "ek": 1, "do": 2, "teen": 3, "chaar": 4, "paanch": 5, "chhe": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10,
     "bees": 20, "tees": 30, "chaalis": 40, "pachaas": 50, "saath": 60, "sattar": 70, "assi": 80, "nabbe": 90,
     "sau": 100, "athaanve": 98, "athaanvey": 98, "bayaanve": 92, "bayaanvey": 92, "chhiyaanve": 96
 }
 
+_CLAUSE_SPLIT_RE = re.compile(r"\s*(?:,|\.(?!\d))\s*|\b(?:and|aur|also|then)\b")
+
+
 def parse_spoken_number(text_segment: str) -> Optional[float]:
-    """Extracts a numeric float from digits or spoken words."""
-    # Direct digit match (e.g. 98, 98.5)
-    digit_match = re.search(r"(\d+(\.\d+)?)", text_segment)
+    """Extracts a numeric float from digits or spoken words (including 'point' decimals)."""
+    if not text_segment:
+        return None
+
+    digit_match = re.search(r"(\d+(?:\.\d+)?)", text_segment)
     if digit_match:
         try:
             return float(digit_match.group(1))
         except ValueError:
             pass
 
-    # Spoken number word parser
-    words = re.split(r"[\s-]+", text_segment.lower())
-    accumulated = 0
+    words = [w for w in re.split(r"[\s-]+", text_segment.lower()) if w]
+    integer_part = 0.0
+    decimal_digits: List[str] = []
+    in_decimal = False
     found = False
 
     for w in words:
-        if w in NUMBER_WORDS:
-            found = True
-            val = NUMBER_WORDS[w]
-            if val == 100:
-                accumulated = (accumulated or 1) * 100
-            else:
-                accumulated += val
+        if w == "point":
+            if found or any(nw in NUMBER_WORDS for nw in words):
+                in_decimal = True
+            continue
 
-    return float(accumulated) if found and accumulated > 0 else None
+        if w not in NUMBER_WORDS:
+            continue
+
+        val = NUMBER_WORDS[w]
+        found = True
+        if in_decimal:
+            if isinstance(val, int) and 0 <= val <= 9:
+                decimal_digits.append(str(val))
+            elif isinstance(val, int):
+                decimal_digits.append(str(val))
+        elif val == 100:
+            integer_part = (integer_part or 1.0) * 100.0
+        else:
+            integer_part += val
+
+    if not found:
+        return None
+
+    if decimal_digits:
+        try:
+            result = float(f"{int(integer_part)}.{''.join(decimal_digits)}")
+        except ValueError:
+            result = float(integer_part)
+    else:
+        result = float(integer_part)
+
+    return result if result > 0 else None
+
+
+def _match_dimension(text: str, default_dimension: str) -> str:
+    """Return the dimension key matching the longest alias in text, or default_dimension."""
+    matched_dimension = None
+    longest_alias = 0
+
+    for dim_key, aliases in DIMENSION_ALIASES.items():
+        for alias in aliases:
+            pattern = rf"(^|\s|[^a-zA-Z0-9]){re.escape(alias)}($|\s|[^a-zA-Z0-9])"
+            if re.search(pattern, text) and len(alias) > longest_alias:
+                matched_dimension = dim_key
+                longest_alias = len(alias)
+
+    return matched_dimension or default_dimension
+
+
+def _build_measurement(clause: str, dim_key: str, value: float) -> Dict[str, Any]:
+    """Convert raw numeric value into cm (with inch detection) and validate bounds."""
+    unit = "cm"
+    bounds = MEASUREMENT_BOUNDS.get(dim_key, {"min": 40, "max": 200, "label": "Measurement"})
+
+    if re.search(r"\b(inch|inches|inche)\b", clause):
+        unit = "inches"
+        value_cm = round(value * 2.54, 1)
+    elif value < bounds["min"] and bounds["min"] <= (value * 2.54) <= bounds["max"]:
+        # Smart Inch Auto-detection (e.g. "waist 32" -> 32 inches = 81.3 cm)
+        unit = "inches"
+        value_cm = round(value * 2.54, 1)
+    else:
+        value_cm = round(value, 1)
+
+    is_valid = bounds["min"] <= value_cm <= bounds["max"]
+    warning = (
+        None
+        if is_valid
+        else f"{bounds['label']} of {value_cm} cm is outside typical physiological range ({bounds['min']} - {bounds['max']} cm)."
+    )
+
+    return {
+        "dimensionKey": dim_key,
+        "dimensionLabel": bounds["label"],
+        "value_cm": value_cm,
+        "originalValue": value,
+        "unitSpoken": unit,
+        "isValid": is_valid,
+        "warning": warning,
+        "bounds": bounds,
+        "clauseText": clause,
+    }
+
 
 def extract_measurements(transcript: str, default_dimension: str = "chest_cm") -> Dict[str, Any]:
     """
@@ -111,9 +191,13 @@ def extract_measurements(transcript: str, default_dimension: str = "chest_cm") -
         }
 
     clean = transcript.lower().strip()
+    has_numeric_value = parse_spoken_number(clean) is not None
 
     # 1. Detect Confirmation Intent (English + Hindi/Hinglish)
-    if re.search(r"\b(confirm|yes|correct|save|lock it|good|that is right|approve|done|proceed|sahi hai|haan|theek hai|bilkul)\b", clean) and not re.search(r"\d+", clean):
+    if (
+        not has_numeric_value
+        and re.search(r"\b(confirm|yes|correct|save|lock it|good|that is right|approve|done|proceed|sahi hai|haan|theek hai|bilkul)\b", clean)
+    ):
         return {
             "success": True,
             "intent": "confirm",
@@ -122,7 +206,10 @@ def extract_measurements(transcript: str, default_dimension: str = "chest_cm") -
         }
 
     # 2. Detect Rejection Intent
-    if re.search(r"\b(cancel|no|wrong|redo|clear|stop|reject|repeat|nahi|galat|dobara|badlo)\b", clean) and not re.search(r"\d+", clean):
+    if (
+        not has_numeric_value
+        and re.search(r"\b(cancel|no|wrong|redo|clear|stop|reject|repeat|nahi|galat|dobara|badlo)\b", clean)
+    ):
         return {
             "success": True,
             "intent": "reject",
@@ -130,96 +217,26 @@ def extract_measurements(transcript: str, default_dimension: str = "chest_cm") -
             "measurements": []
         }
 
-    # 3. Multi-Clause Splitting (e.g. "... and ...", "... aur ...", commas)
-    clauses = re.split(r"\b(and|aur|also|then|,|\.)\b", clean)
-    clauses = [c.strip() for c in clauses if c and c not in ("and", "aur", "also", "then", ",", ".")]
+    # 3. Multi-Clause Splitting (preserves decimal numbers like 98.5 while splitting on commas/periods/conjunctions)
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(clean) if c and c.strip()]
     if not clauses:
         clauses = [clean]
 
-    detected_measurements = []
+    detected_measurements: List[Dict[str, Any]] = []
 
     for clause in clauses:
-        # Detect targeted dimension in this clause
-        matched_dimension = None
-        longest_alias = 0
-
-        for dim_key, aliases in DIMENSION_ALIASES.items():
-            for alias in aliases:
-                pattern = rf"(^|\s|[^a-zA-Z0-9]){re.escape(alias)}($|\s|[^a-zA-Z0-9])"
-                if re.search(pattern, clause):
-                    if len(alias) > longest_alias:
-                        matched_dimension = dim_key
-                        longest_alias = len(alias)
-
-        # Fallback to default active dimension if numbers are spoken without an explicit dimension name
-        dim_key = matched_dimension or default_dimension
-
-        # Extract numeric value
         value = parse_spoken_number(clause)
         if value is None:
             continue
-
-        # Unit Conversion (Inches vs Centimetres)
-        unit = "cm"
-        value_cm = value
-
-        bounds = MEASUREMENT_BOUNDS.get(dim_key, {"min": 40, "max": 200, "label": "Measurement"})
-
-        if re.search(r"\b(inch|inches|inche)\b", clause):
-            unit = "inches"
-            value_cm = round(value * 2.54, 1)
-        elif value < bounds["min"] and (value * 2.54) >= bounds["min"] and (value * 2.54) <= bounds["max"]:
-            # Smart Inch Auto-detection (e.g. "waist 32" -> 32 inches = 81.3 cm)
-            unit = "inches"
-            value_cm = round(value * 2.54, 1)
-        else:
-            value_cm = round(value, 1)
-
-        # Physiological Validation
-        is_valid = bounds["min"] <= value_cm <= bounds["max"]
-        warning = None
-        if not is_valid:
-            warning = f"{bounds['label']} of {value_cm} cm is outside typical physiological range ({bounds['min']} - {bounds['max']} cm)."
-
-        detected_measurements.append({
-            "dimensionKey": dim_key,
-            "dimensionLabel": bounds["label"],
-            "value_cm": value_cm,
-            "originalValue": value,
-            "unitSpoken": unit,
-            "isValid": is_valid,
-            "warning": warning,
-            "bounds": bounds,
-            "clauseText": clause
-        })
+        dim_key = _match_dimension(clause, default_dimension)
+        detected_measurements.append(_build_measurement(clause, dim_key, value))
 
     # If multi-clause failed to find numbers, try full string fallback
-    if not detected_measurements:
+    if not detected_measurements and has_numeric_value:
         full_value = parse_spoken_number(clean)
         if full_value is not None:
-            dim_key = default_dimension
-            for d_key, aliases in DIMENSION_ALIASES.items():
-                for alias in aliases:
-                    if re.search(rf"(^|\s|[^a-zA-Z0-9]){re.escape(alias)}($|\s|[^a-zA-Z0-9])", clean):
-                        dim_key = d_key
-                        break
-
-            unit = "inches" if re.search(r"\b(inch|inches)\b", clean) else "cm"
-            val_cm = round(full_value * 2.54, 1) if unit == "inches" else round(full_value, 1)
-            bounds = MEASUREMENT_BOUNDS.get(dim_key, {"min": 40, "max": 200, "label": "Measurement"})
-            is_valid = bounds["min"] <= val_cm <= bounds["max"]
-
-            detected_measurements.append({
-                "dimensionKey": dim_key,
-                "dimensionLabel": bounds["label"],
-                "value_cm": val_cm,
-                "originalValue": full_value,
-                "unitSpoken": unit,
-                "isValid": is_valid,
-                "warning": None if is_valid else f"{bounds['label']} of {val_cm} cm is outside bounds.",
-                "bounds": bounds,
-                "clauseText": clean
-            })
+            dim_key = _match_dimension(clean, default_dimension)
+            detected_measurements.append(_build_measurement(clean, dim_key, full_value))
 
     # Build natural, conversational confirmation prompt for TTS
     confirmation_prompt = ""
@@ -242,4 +259,3 @@ def extract_measurements(transcript: str, default_dimension: str = "chest_cm") -
         "primaryMeasurement": detected_measurements[0] if detected_measurements else None,
         "confirmationPrompt": confirmation_prompt
     }
-

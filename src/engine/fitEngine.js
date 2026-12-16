@@ -396,7 +396,7 @@ export function calculateProductFit({
     }
 
     // 6. SLEEVE LENGTH EVALUATION (Shirts & Jackets)
-    const userSleeve = userMeasurements.sleeve_length_cm || userMeasurements.arm_length_cm;
+    const userSleeve = userMeasurements.arm_length_cm ?? userMeasurements.sleeve_length_cm;
     if (sizeOption.sleeve_cm && userSleeve) {
       const actualEase = sizeOption.sleeve_cm - userSleeve;
       const targetEase = targetEaseConfig.sleeve ?? (product.category === 'jacket' ? 4.0 : 2.5);
@@ -577,8 +577,8 @@ export function calculateProductFit({
   const secondBest = evaluatedSizes.length > 1 ? evaluatedSizes[1] : null;
 
   // Determine Confidence
-  const metaSource = customerProfile.measurement_metadata?.source || "manual";
-  const isVerified = customerProfile.measurement_metadata?.verified_by_user ?? true;
+  const metaSource = customerProfile?.measurement_metadata?.source || "manual";
+  const isVerified = customerProfile?.measurement_metadata?.verified_by_user ?? true;
   let confidence = "high";
 
   if (metaSource === "camera" || metaSource === "photo") {
